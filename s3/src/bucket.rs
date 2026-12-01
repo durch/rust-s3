@@ -6236,6 +6236,112 @@ mod test {
         .with_path_style()
     }
 
+    #[maybe_async::maybe_async]
+    async fn run_sigv4_header_prefix_roundtrip(
+        bucket: &Bucket,
+        object_path: &str,
+        sse_kms: bool,
+    ) -> Result<(), String> {
+        let body = b"sigv4 canonical header ordering";
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static("x-amz-meta-key"),
+            HeaderValue::from_static("base-value"),
+        );
+        headers.insert(
+            HeaderName::from_static("x-amz-meta-key-extra"),
+            HeaderValue::from_static("extra-value"),
+        );
+        if sse_kms {
+            headers.insert(
+                HeaderName::from_static("x-amz-server-side-encryption"),
+                HeaderValue::from_static("aws:kms"),
+            );
+            headers.insert(
+                HeaderName::from_static("x-amz-server-side-encryption-aws-kms-key-id"),
+                HeaderValue::from_static("alias/aws/s3"),
+            );
+        }
+
+        let put = bucket
+            .put_object_with_headers(object_path, body, Some(headers))
+            .await
+            .map_err(|error| format!("PUT object failed: {error}"))?;
+        check_status(put.status_code(), 200, "PUT object")?;
+
+        let get = bucket
+            .get_object(object_path)
+            .await
+            .map_err(|error| format!("GET object failed: {error}"))?;
+        check_status(get.status_code(), 200, "GET object")?;
+        if get.as_slice() != body {
+            return Err("GET object returned a different body".to_owned());
+        }
+
+        let (head, status) = bucket
+            .head_object(object_path)
+            .await
+            .map_err(|error| format!("HEAD object failed: {error}"))?;
+        check_status(status, 200, "HEAD object")?;
+        let metadata = head.metadata.unwrap_or_default();
+        if metadata.get("key").map(String::as_str) != Some("base-value") {
+            return Err(format!("HEAD metadata `key` mismatch: {metadata:?}"));
+        }
+        if metadata.get("key-extra").map(String::as_str) != Some("extra-value") {
+            return Err(format!("HEAD metadata `key-extra` mismatch: {metadata:?}"));
+        }
+        if sse_kms && head.server_side_encryption.as_deref() != Some("aws:kms") {
+            return Err(format!(
+                "HEAD SSE-KMS algorithm mismatch: {:?}",
+                head.server_side_encryption
+            ));
+        }
+
+        Ok(())
+    }
+
+    #[maybe_async::maybe_async]
+    async fn cleanup_sigv4_header_prefix_bucket(
+        bucket: &Bucket,
+        object_path: &str,
+    ) -> Result<(), String> {
+        let mut errors = Vec::new();
+
+        match bucket.delete_object(object_path).await {
+            Ok(response) => {
+                if let Err(error) =
+                    check_status(response.status_code(), 204, "cleanup DELETE object")
+                {
+                    errors.push(error);
+                }
+            }
+            Err(error) => errors.push(format!("cleanup DELETE object failed: {error}")),
+        }
+
+        match bucket.delete().await {
+            Ok(status) => {
+                if let Err(error) = check_status(status, 204, "cleanup DELETE bucket") {
+                    errors.push(error);
+                }
+            }
+            Err(error) => errors.push(format!("cleanup DELETE bucket failed: {error}")),
+        }
+
+        match bucket.exists().await {
+            Ok(true) => {
+                errors.push("cleanup verification found the bucket still exists".to_owned())
+            }
+            Ok(false) => {}
+            Err(error) => errors.push(format!("cleanup bucket absence check failed: {error}")),
+        }
+
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        }
+    }
+
     #[allow(dead_code)]
     fn test_digital_ocean_bucket() -> Box<Bucket> {
         Bucket::new("rust-s3", Region::DoFra1, test_digital_ocean_credentials()).unwrap()
@@ -8240,6 +8346,74 @@ mod test {
 
         let canonical = request.canonical_request(&headers).unwrap();
         assert!(canonical.contains("GET\n/base/\npolicy=\n"), "{canonical}");
+    }
+
+    #[ignore = "requires provider credentials and permission to create/delete a unique bucket"]
+    #[maybe_async::test(
+        feature = "sync",
+        async(all(not(feature = "sync"), feature = "with-tokio"), tokio::test),
+        async(
+            all(not(feature = "sync"), feature = "with-async-std"),
+            async_std::test
+        )
+    )]
+    async fn sigv4_header_prefix_provider_roundtrip() {
+        let region = env::var("RUST_S3_SIGNING_TEST_REGION")
+            .expect("RUST_S3_SIGNING_TEST_REGION is required");
+        let endpoint = env::var("RUST_S3_SIGNING_TEST_ENDPOINT")
+            .expect("RUST_S3_SIGNING_TEST_ENDPOINT is required");
+        let access_key = env::var("RUST_S3_SIGNING_TEST_ACCESS_KEY")
+            .expect("RUST_S3_SIGNING_TEST_ACCESS_KEY is required");
+        let secret_key = env::var("RUST_S3_SIGNING_TEST_SECRET_KEY")
+            .expect("RUST_S3_SIGNING_TEST_SECRET_KEY is required");
+        let sse_kms = env::var("RUST_S3_SIGNING_TEST_SSE_KMS")
+            .unwrap_or_else(|_| "false".to_owned())
+            .parse::<bool>()
+            .expect("RUST_S3_SIGNING_TEST_SSE_KMS must be true or false");
+        let region = Region::Custom { region, endpoint };
+        let credentials = Credentials::new(Some(&access_key), Some(&secret_key), None, None, None)
+            .expect("provider test credentials are invalid");
+        let bucket_name = format!("rust-s3-signing-{}", uuid::Uuid::new_v4());
+
+        eprintln!("creating disposable provider test bucket {bucket_name}");
+        let create = match Bucket::create_with_path_style(
+            &bucket_name,
+            region,
+            credentials,
+            BucketConfiguration::default(),
+        )
+        .await
+        {
+            Ok(response) => response,
+            Err(error) => panic!(
+                "creating provider test bucket {bucket_name} returned an error: {error}; \
+                 inspect this unique name in case the provider created it before the response was lost"
+            ),
+        };
+        if create.response_code != 200 {
+            panic!(
+                "creating provider test bucket {bucket_name} returned HTTP {}; \
+                 bucket ownership was not confirmed, so cleanup was not attempted",
+                create.response_code
+            );
+        }
+
+        let bucket = create.bucket;
+        let object_path = format!("/sigv4-header-prefix-{}", uuid::Uuid::new_v4());
+        let operation_result =
+            run_sigv4_header_prefix_roundtrip(&bucket, &object_path, sse_kms).await;
+        let cleanup_result = cleanup_sigv4_header_prefix_bucket(&bucket, &object_path).await;
+
+        match (operation_result, cleanup_result) {
+            (Ok(()), Ok(())) => {}
+            (Err(operation), Ok(())) => panic!("provider roundtrip failed: {operation}"),
+            (Ok(()), Err(cleanup)) => {
+                panic!("provider roundtrip passed but cleanup failed: {cleanup}")
+            }
+            (Err(operation), Err(cleanup)) => {
+                panic!("provider roundtrip failed: {operation}; cleanup also failed: {cleanup}")
+            }
+        }
     }
 
     #[ignore = "requires a disposable pre-created bucket and explicit provider credentials"]
