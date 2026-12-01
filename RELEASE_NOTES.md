@@ -1,11 +1,34 @@
 # Release notes
 
-## Unreleased (0.38.1)
+## Unreleased (0.39.0)
+
+### Highlights
 
 - Added `Bucket::copy_object_from` for server-side cross-bucket copies, with
   source-key URI encoding and focused synchronous and wire-level coverage.
   Thanks to [Jamin Martin (@JaminMartin)](https://github.com/JaminMartin) for
   [PR #482](https://github.com/durch/rust-s3/pull/482).
+- Fixed stack growth when `ResponseDataStream` is read in small buffers. The
+  async reader and byte-stream interfaces now share bounded pending-byte state,
+  preserving order when callers switch between them.
+  Thanks to [@lisaak1](https://github.com/lisaak1) for reporting
+  [#484](https://github.com/durch/rust-s3/issues/484).
+- Corrected SigV4 canonical header ordering so header names that share prefixes
+  match the `SignedHeaders` order, including SSE-KMS headers. Thanks to
+  [@pando85](https://github.com/pando85) for reporting
+  [#485](https://github.com/durch/rust-s3/issues/485).
+
+### Migration notes
+
+- `ResponseDataStream` now keeps its body stream private and adds a private
+  pending-byte buffer. Construct it with `ResponseDataStream::new(stream,
+  status_code)` instead of a struct literal. The public `bytes` field is now
+  accessed through `bytes()`, whose return type is `&mut ResponseDataStream`;
+  common calls such as `response.bytes().next().await` continue to work. The
+  response itself implements `Stream` and yields pending bytes before the
+  underlying body, so direct stream consumers can use `response.next().await`
+  or `Box::pin(response)` where a `DataStream` is required. The public
+  `status_code` field remains available.
 
 ## rust-s3 0.38.0
 
