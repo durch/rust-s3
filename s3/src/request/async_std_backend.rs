@@ -34,6 +34,10 @@ pub struct SurfRequest<'a> {
 
 static SURF_CLIENT: OnceLock<Result<surf::Client, String>> = OnceLock::new();
 
+fn format_client_config_error<E: std::fmt::Display>(error: E) -> String {
+    error.to_string()
+}
+
 fn surf_client() -> Result<&'static surf::Client, S3Error> {
     SURF_CLIENT
         .get_or_init(|| {
@@ -45,7 +49,7 @@ fn surf_client() -> Result<&'static surf::Client, S3Error> {
             #[cfg(any(feature = "async-std-native-tls", feature = "async-std-rustls-tls"))]
             let config = config.set_http_keep_alive(false);
             let client: Result<surf::Client, _> = config.try_into();
-            client.map_err(|error| error.to_string())
+            client.map_err(format_client_config_error)
         })
         .as_ref()
         .map_err(|error| S3Error::Surf(error.clone()))
@@ -367,10 +371,7 @@ impl<'a> Request for SurfRequest<'a> {
 
         let body = body_stream(response.take_body());
 
-        Ok(ResponseDataStream {
-            bytes: body,
-            status_code: status_code.into(),
-        })
+        Ok(ResponseDataStream::new(body, status_code.into()))
     }
 }
 

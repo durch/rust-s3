@@ -122,14 +122,17 @@ pub fn canonical_query_string(uri: &Url) -> String {
 pub fn canonical_header_string(headers: &HeaderMap) -> Result<String, S3Error> {
     let mut keyvalues = vec![];
     for (key, value) in headers.iter() {
-        keyvalues.push(format!(
-            "{}:{}",
+        keyvalues.push((
             key.as_str().to_lowercase(),
-            value.to_str()?.trim()
-        ))
+            value.to_str()?.trim().to_owned(),
+        ));
     }
     keyvalues.sort();
-    Ok(keyvalues.join("\n"))
+    Ok(keyvalues
+        .iter()
+        .map(|(key, value)| format!("{key}:{value}"))
+        .collect::<Vec<_>>()
+        .join("\n"))
 }
 
 /// Generate a signed header string from the provided headers.
@@ -420,6 +423,65 @@ mod tests {
 
         let signed = signed_header_string(&headers);
         assert_eq!("foo;host;x-amz-date", signed);
+    }
+
+    #[test]
+    fn canonical_headers_sort_names_before_formatting() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static("x-amz-server-side-encryption-aws-kms-key-id"),
+            "alias/example".parse().unwrap(),
+        );
+        headers.insert(
+            HeaderName::from_static("x-amz-meta-key-extra"),
+            "extra".parse().unwrap(),
+        );
+        headers.insert(
+            HeaderName::from_static("x-amz-server-side-encryption"),
+            "aws:kms".parse().unwrap(),
+        );
+        headers.insert(
+            HeaderName::from_static("x-amz-meta-key"),
+            "base".parse().unwrap(),
+        );
+
+        let canonical = canonical_header_string(&headers).unwrap();
+        let expected = concat!(
+            "x-amz-meta-key:base\n",
+            "x-amz-meta-key-extra:extra\n",
+            "x-amz-server-side-encryption:aws:kms\n",
+            "x-amz-server-side-encryption-aws-kms-key-id:alias/example"
+        );
+        assert_eq!(expected, canonical);
+
+        let canonical_names = canonical
+            .lines()
+            .map(|line| line.split_once(':').unwrap().0)
+            .collect::<Vec<_>>()
+            .join(";");
+        assert_eq!(canonical_names, signed_header_string(&headers));
+
+        let mut reordered_headers = HeaderMap::new();
+        reordered_headers.insert(
+            HeaderName::from_static("x-amz-meta-key"),
+            "base".parse().unwrap(),
+        );
+        reordered_headers.insert(
+            HeaderName::from_static("x-amz-server-side-encryption"),
+            "aws:kms".parse().unwrap(),
+        );
+        reordered_headers.insert(
+            HeaderName::from_static("x-amz-meta-key-extra"),
+            "extra".parse().unwrap(),
+        );
+        reordered_headers.insert(
+            HeaderName::from_static("x-amz-server-side-encryption-aws-kms-key-id"),
+            "alias/example".parse().unwrap(),
+        );
+        assert_eq!(
+            canonical,
+            canonical_header_string(&reordered_headers).unwrap()
+        );
     }
 
     #[test]

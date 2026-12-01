@@ -259,10 +259,10 @@ impl<'a> Request for ReqwestRequest<'a> {
         let status_code = response.status();
         let stream = response.bytes_stream().map_err(S3Error::Reqwest);
 
-        Ok(ResponseDataStream {
-            bytes: Box::pin(stream),
-            status_code: status_code.as_u16(),
-        })
+        Ok(ResponseDataStream::new(
+            Box::pin(stream),
+            status_code.as_u16(),
+        ))
     }
 
     async fn response_header(&self) -> Result<(Self::HeaderMap, u16), S3Error> {
@@ -552,7 +552,7 @@ mod tests {
         let mut body_stream = bucket.get_object_stream("/object").await.unwrap();
         let mut prefix = Vec::new();
         while prefix.len() < 3 {
-            let chunk = tokio::time::timeout(Duration::from_secs(1), body_stream.bytes.next())
+            let chunk = tokio::time::timeout(Duration::from_secs(1), body_stream.bytes().next())
                 .await
                 .expect("first body bytes should arrive promptly")
                 .expect("response body should contain its initial bytes")
@@ -560,7 +560,7 @@ mod tests {
             prefix.extend_from_slice(&chunk);
         }
         assert_eq!(&prefix[..3], b"abc");
-        let next = tokio::time::timeout(Duration::from_secs(2), body_stream.bytes.next())
+        let next = tokio::time::timeout(Duration::from_secs(2), body_stream.bytes().next())
             .await
             .expect("body timeout should be bounded");
         assert!(matches!(
