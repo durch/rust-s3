@@ -1,9 +1,13 @@
 # Release notes
 
-## rust-s3 0.39.0 (candidate)
+## Unreleased (0.39.0)
 
 ### Highlights
 
+- Added `Bucket::copy_object_from` for server-side cross-bucket copies, with
+  source-key URI encoding and focused synchronous and wire-level coverage.
+  Thanks to [Jamin Martin (@JaminMartin)](https://github.com/JaminMartin) for
+  [PR #482](https://github.com/durch/rust-s3/pull/482).
 - Fixed stack growth when `ResponseDataStream` is read in small buffers. The
   async reader and byte-stream interfaces now share bounded pending-byte state,
   preserving order when callers switch between them.
