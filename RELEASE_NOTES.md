@@ -1,6 +1,6 @@
 # Release notes
 
-## Unreleased (0.39.0)
+## rust-s3 0.39.0
 
 ### Highlights
 
