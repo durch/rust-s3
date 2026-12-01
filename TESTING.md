@@ -5,7 +5,9 @@ clippy, all ten S3 runtime/TLS library and example configurations, representativ
 API doctests, and the `aws-region` and `aws-creds` test suites. Ignored provider
 tests are opt-in through `make integration-test` or `make test-ignored` from
 `s3/`. `make test-all` and `make ci-all` include those integrations and require
-the corresponding provider or credential setup.
+the corresponding provider or credential setup. The root `integration-test`
+target first runs `make consumer-quickstart-minio`, then the ignored provider
+tests; this remains outside the default `make ci` path.
 
 The S3 feature matrix uses `cargo test --tests --examples` so each configuration
 checks the library tests and compiles its examples. TLS implementations are
@@ -49,6 +51,17 @@ CI resolves dependencies at run time and does not promise a fixed dependency
 snapshot across workflow runs.
 
 ## Isolated MinIO provider tests
+
+The consumer acceptance uses the README's `Cargo.toml` and `src/main.rs` blocks
+verbatim in a fresh temporary Cargo project. It requires an already-running
+MinIO at `http://localhost:9000`, the existing `rust-s3` bucket, and
+`MINIO_ACCESS_KEY_ID` / `MINIO_SECRET_ACCESS_KEY`. It uses only these local
+credentials, rejects non-loopback endpoints, creates no buckets or other cloud
+resources, and writes then deletes a uniquely named object. `S3_ENDPOINT` and
+`S3_BUCKET` may override the local endpoint and bucket; the endpoint must remain
+HTTP on loopback. `CARGO_TARGET_DIR` defaults to the checkout's `target` so
+repeat runs can reuse builds. Run only this acceptance with
+`make consumer-quickstart-minio`.
 
 The ignored MinIO tests expect `http://localhost:9000`, an existing bucket named
 `rust-s3`, and `MINIO_ACCESS_KEY_ID` / `MINIO_SECRET_ACCESS_KEY`. Use a disposable

@@ -6,7 +6,87 @@
 <!-- [![Join the chat at https://gitter.im/durch/rust-s3](https://badges.gitter.im/durch/rust-s3.svg)](https://gitter.im/durch/rust-s3?utm_source=badge&utm_medium=badge&utm_campaign=pr-badge&utm_content=badge) -->
 ## rust-s3 [[docs](https://docs.rs/rust-s3/)]
 
-Rust library for working with Amazon S3 or arbitrary S3 compatible APIs, fully compatible with **async/await** and `futures ^0.3`. All `async` features can be turned off and sync only implementations can be used. All requests are automatically retried once, can be further modified with a `set_retries` call.
+Rust library for Amazon S3 and compatible object storage. Supports async/await and synchronous use. Eligible operations retry according to the configured count; see [`set_retries`](https://docs.rs/rust-s3/latest/s3/fn.set_retries.html).
+
+#### Quick Start
+
+Create a project with these files. `rust-s3` is imported as `s3`. Set `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` (and, for temporary credentials, `AWS_SESSION_TOKEN`), `AWS_REGION`, and `S3_BUCKET`. For MinIO or another compatible service, also set `S3_ENDPOINT` (for example, `http://localhost:9000`). This example selects path-style requests when an endpoint is set, which is useful for MinIO; choose URL style based on your provider. Use a bucket where these credentials may write and delete objects. The UUID key avoids overwriting existing objects; after a successful upload, the example attempts deletion even if the read fails.
+
+Create `Cargo.toml`:
+
+<!-- consumer-quickstart:manifest -->
+```toml
+[package]
+name = "s3-quickstart"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+rust-s3 = "0.39.0"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+uuid = { version = "1", features = ["v4"] }
+```
+
+Save as `src/main.rs`:
+
+<!-- consumer-quickstart:main -->
+```rust,ignore
+use std::{env, error::Error};
+use uuid::Uuid;
+
+use s3::{creds::Credentials, Bucket, Region};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn Error>> {
+    let bucket_name = env::var("S3_BUCKET")?;
+    let region_name = env::var("AWS_REGION")?;
+    let endpoint = env::var("S3_ENDPOINT").ok().filter(|value| !value.is_empty());
+    let region = match &endpoint {
+        Some(endpoint) => Region::Custom {
+            region: region_name,
+            endpoint: endpoint.clone(),
+        },
+        None => region_name.parse()?,
+    };
+    let credentials = Credentials::from_env()?;
+    let mut bucket = Bucket::new(&bucket_name, region, credentials)?;
+    if endpoint.is_some() {
+        bucket = bucket.with_path_style();
+    }
+
+    let key = format!("rust-s3-quickstart/{}.txt", Uuid::new_v4());
+    let payload = b"Hello from rust-s3!";
+    bucket.put_object(&key, payload).await?;
+    let downloaded = bucket.get_object(&key).await;
+    bucket.delete_object(&key).await?;
+    assert_eq!(downloaded?.as_slice(), payload);
+    println!("uploaded, verified, and deleted {key}");
+    Ok(())
+}
+```
+
+Run it with `cargo run`. For local MinIO, set your local `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, then use (with the matching bucket name):
+
+```sh
+AWS_REGION=us-east-1 S3_BUCKET=rust-s3 S3_ENDPOINT=http://localhost:9000 cargo run
+```
+
+To use synchronous requests, replace the dependency with this `Cargo.toml` line and use a synchronous `fn main`:
+
+```toml
+rust-s3 = { version = "0.39.0", default-features = false, features = ["sync", "sync-native-tls", "fail-on-err"] }
+```
+
+Remove `#[tokio::main]`, `async` from `fn main`, and `.await` from the same three calls. The synchronous flow is:
+
+```rust,ignore
+bucket.put_object(&key, payload)?;
+let downloaded = bucket.get_object(&key);
+bucket.delete_object(&key)?;
+assert_eq!(downloaded?.as_slice(), payload);
+```
+
+`fail-on-err` turns unsuccessful HTTP statuses into errors and enables retries for eligible operations; without it, check each response's `status_code()`. For streaming downloads, see [`get_object_stream`](https://docs.rs/rust-s3/latest/s3/bucket/struct.Bucket.html#method.get_object_stream). Common next steps are [`list`](https://docs.rs/rust-s3/latest/s3/bucket/struct.Bucket.html#method.list), [`presign_get`](https://docs.rs/rust-s3/latest/s3/bucket/struct.Bucket.html#method.presign_get), [`presign_put`](https://docs.rs/rust-s3/latest/s3/bucket/struct.Bucket.html#method.presign_put), and [`copy_object_from`](https://docs.rs/rust-s3/latest/s3/bucket/struct.Bucket.html#method.copy_object_from).
 
 ### :raised_hands: Support further maintenance and development
 
@@ -17,19 +97,11 @@ As many have noted my attention to the this library oscialtes, the best way to e
 ### Intro
 
 Modest interface towards Amazon S3, as well as S3 compatible object storage APIs such as Backblaze B2, Wasabi, Yandex, Minio or Google Cloud Storage.
-Supports: `put`, `get`, `list`, `delete`, operations on `tags` and `location`, as well as `head`. 
+Supports: `put`, `get`, `list`, `delete`, operations on `tags` and `location`, as well as `head`.
 
-Additionally, a dedicated `presign_get` `Bucket` method is available. This means you can upload to S3, and give the link to select people without having to worry about publicly accessible files on S3. This also means that you can give people 
-a `PUT` presigned URL, meaning they can upload to a specific key in S3 for the duration of the presigned URL.
+Additionally, a dedicated `presign_get` `Bucket` method is available. You can upload to S3 and share access with a presigned URL without making the object public. A `PUT` presigned URL allows uploads to a specific key for the URL's lifetime.
 
-#### Quick Start
-
-```toml
-[dependencies]
-rust-s3 = "0.39.0"
-```
-
-Read and run examples from the `examples` folder, make sure you have valid credentials for the variant you're running.
+Read and run examples from the `examples` folder for additional runtime and provider setups.
 
 ```bash
 # tokio, default

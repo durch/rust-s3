@@ -1,4 +1,4 @@
-//! Simple access to Amazon Web Service's (AWS) Simple Storage Service (S3)
+#![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
 
 #[macro_use]

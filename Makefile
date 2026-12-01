@@ -4,6 +4,7 @@
 
 .PHONY: all ci ci-all ci-support ci-tokio ci-async-std ci-sync \
 	fmt fmt-check clippy test test-all integration-test s3-test s3-test-all \
+	consumer-quickstart-minio \
 	region-test creds-test s3-fmt region-fmt creds-fmt s3-clippy \
 	region-clippy creds-clippy example-async-std example-gcs-tokio \
 	example-minio example-r2 example-sync example-tokio \
@@ -36,8 +37,14 @@ ci-all: ci integration-test
 test-all: test integration-test
 
 integration-test:
+	$(MAKE) consumer-quickstart-minio
 	$(MAKE) -C s3 test-ignored
 	cd aws-creds && cargo test -- --ignored
+
+# Opt-in fresh-consumer acceptance against the already-running loopback MinIO.
+# It uses only MINIO_* credentials and never creates buckets or cloud resources.
+consumer-quickstart-minio:
+	python3 scripts/consumer-quickstart-minio.py
 
 # Formatting targets
 fmt: s3-fmt region-fmt creds-fmt
