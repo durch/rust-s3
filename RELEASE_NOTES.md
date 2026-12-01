@@ -7,6 +7,10 @@
 - Fixed stack growth when `ResponseDataStream` is read in small buffers. The
   async reader and byte-stream interfaces now share bounded pending-byte state,
   preserving order when callers switch between them.
+- Corrected SigV4 canonical header ordering so header names that share prefixes
+  match the `SignedHeaders` order, including SSE-KMS headers. Thanks to
+  [@pando85](https://github.com/pando85) for reporting
+  [#485](https://github.com/durch/rust-s3/issues/485).
 
 ### Migration notes
 
