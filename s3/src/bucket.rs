@@ -6301,6 +6301,8 @@ mod test {
             not(feature = "sync"),
             any(feature = "with-tokio", feature = "with-async-std")
         ))]
+        // Opt in to the bounded 16 MiB streaming regression check for provider
+        // runs with `RUST_S3_STREAM_READ_TEST=true`.
         if matches!(env::var("RUST_S3_STREAM_READ_TEST").as_deref(), Ok("true")) {
             verify_streamed_response_read(bucket, object_path).await?;
         }
@@ -6356,20 +6358,50 @@ mod test {
             ));
         }
 
-        // Continue through the byte-stream interface. The first AsyncRead may
-        // have buffered the remainder of an HTTP chunk, which must be yielded
-        // here before later chunks.
+        // Switch to the byte-stream interface once. This must yield any tail
+        // buffered by the partial reader before later body chunks.
         let mut offset = first_len;
-        while let Some(item) =
+        let chunk =
             futures_util::StreamExt::next(crate::request::ResponseDataStream::bytes(&mut response))
                 .await
-        {
-            let chunk = item.map_err(|error| format!("streaming test body failed: {error}"))?;
-            let end = offset.saturating_add(chunk.len());
+                .ok_or_else(|| "streaming test body ended after its first read".to_owned())?
+                .map_err(|error| format!("streaming test body failed: {error}"))?;
+        let end = offset.saturating_add(chunk.len());
+        let expected = payload
+            .get(offset..end)
+            .ok_or_else(|| "streaming test response exceeded expected payload".to_owned())?;
+        if chunk.as_ref() != expected {
+            return Err(format!("streaming test body mismatch at byte {offset}"));
+        }
+        offset = end;
+
+        // Finish through repeated 4 KiB AsyncRead calls, validating the byte
+        // pattern and total count across the full provider response.
+        loop {
+            #[cfg(feature = "with-tokio")]
+            let read = {
+                use tokio::io::AsyncReadExt as _;
+                response
+                    .read(&mut first)
+                    .await
+                    .map_err(|error| format!("reading streaming test body failed: {error}"))?
+            };
+            #[cfg(all(not(feature = "with-tokio"), feature = "with-async-std"))]
+            let read = {
+                use async_std::io::ReadExt as _;
+                response
+                    .read(&mut first)
+                    .await
+                    .map_err(|error| format!("reading streaming test body failed: {error}"))?
+            };
+            if read == 0 {
+                break;
+            }
+            let end = offset.saturating_add(read);
             let expected = payload
                 .get(offset..end)
                 .ok_or_else(|| "streaming test response exceeded expected payload".to_owned())?;
-            if chunk.as_ref() != expected {
+            if &first[..read] != expected {
                 return Err(format!("streaming test body mismatch at byte {offset}"));
             }
             offset = end;
