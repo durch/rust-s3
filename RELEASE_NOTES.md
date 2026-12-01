@@ -1,5 +1,25 @@
 # Release notes
 
+## rust-s3 0.39.0 (candidate)
+
+### Highlights
+
+- Fixed stack growth when `ResponseDataStream` is read in small buffers. The
+  async reader and byte-stream interfaces now share bounded pending-byte state,
+  preserving order when callers switch between them.
+
+### Migration notes
+
+- `ResponseDataStream` now keeps its body stream private and adds a private
+  pending-byte buffer. Construct it with `ResponseDataStream::new(stream,
+  status_code)` instead of a struct literal. The public `bytes` field is now
+  accessed through `bytes()`, whose return type is `&mut ResponseDataStream`;
+  common calls such as `response.bytes().next().await` continue to work. The
+  response itself implements `Stream` and yields pending bytes before the
+  underlying body, so direct stream consumers can use `response.next().await`
+  or `Box::pin(response)` where a `DataStream` is required. The public
+  `status_code` field remains available.
+
 ## rust-s3 0.38.0
 
 This release updates the companion crates to `aws-creds` 0.40.0 and

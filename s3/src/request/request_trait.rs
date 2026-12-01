@@ -23,9 +23,6 @@ use std::fmt::Write as _;
 
 #[cfg(any(feature = "with-tokio", feature = "with-async-std"))]
 use futures_util::Stream;
-#[cfg(any(feature = "with-tokio", feature = "with-async-std"))]
-use futures_util::stream::{self, StreamExt};
-
 #[derive(Debug)]
 
 pub struct ResponseData {
@@ -272,14 +269,55 @@ pub type StreamItem = Result<Bytes, S3Error>;
 
 #[cfg(any(feature = "with-tokio", feature = "with-async-std"))]
 pub struct ResponseDataStream {
-    pub bytes: DataStream,
+    bytes: DataStream,
+    pending: Option<Bytes>,
     pub status_code: u16,
 }
 
 #[cfg(any(feature = "with-tokio", feature = "with-async-std"))]
 impl ResponseDataStream {
-    pub fn bytes(&mut self) -> &mut DataStream {
-        &mut self.bytes
+    /// Create a response stream from its body stream and HTTP status code.
+    ///
+    /// ```
+    /// use bytes::Bytes;
+    /// use futures_util::stream;
+    /// use s3::request::ResponseDataStream;
+    ///
+    /// let body = Box::pin(stream::iter([Ok(Bytes::from_static(b"object data"))]));
+    /// let response = ResponseDataStream::new(body, 200);
+    /// assert_eq!(response.status_code, 200);
+    /// ```
+    pub fn new(bytes: DataStream, status_code: u16) -> Self {
+        Self {
+            bytes,
+            pending: None,
+            status_code,
+        }
+    }
+
+    /// Access this response as a byte stream.
+    ///
+    /// Any bytes buffered by a partial `AsyncRead` are yielded before the
+    /// underlying body, so switching between stream and reader access does not
+    /// lose data.
+    pub fn bytes(&mut self) -> &mut Self {
+        self
+    }
+}
+
+#[cfg(any(feature = "with-tokio", feature = "with-async-std"))]
+impl Stream for ResponseDataStream {
+    type Item = StreamItem;
+
+    fn poll_next(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        if let Some(pending) = self.pending.take() {
+            return std::task::Poll::Ready(Some(Ok(pending)));
+        }
+
+        self.bytes.as_mut().poll_next(cx)
     }
 }
 
@@ -361,7 +399,7 @@ impl tokio::io::AsyncRead for ResponseDataStream {
         }
 
         loop {
-            match Stream::poll_next(self.bytes.as_mut(), cx) {
+            match Stream::poll_next(self.as_mut(), cx) {
                 std::task::Poll::Ready(Some(Ok(chunk))) => {
                     if chunk.is_empty() {
                         continue;
@@ -371,12 +409,7 @@ impl tokio::io::AsyncRead for ResponseDataStream {
                     buf.put_slice(&chunk[..amt]);
 
                     if amt < chunk.len() {
-                        let remainder = chunk.slice(amt..);
-                        let previous_stream =
-                            std::mem::replace(&mut self.bytes, Box::pin(stream::empty()));
-                        self.bytes = Box::pin(
-                            stream::once(async move { Ok(remainder) }).chain(previous_stream),
-                        );
+                        self.pending = Some(chunk.slice(amt..));
                     }
 
                     return std::task::Poll::Ready(Ok(()));
@@ -405,7 +438,7 @@ impl async_std::io::Read for ResponseDataStream {
         }
 
         loop {
-            match Stream::poll_next(self.bytes.as_mut(), cx) {
+            match Stream::poll_next(self.as_mut(), cx) {
                 std::task::Poll::Ready(Some(Ok(chunk))) => {
                     if chunk.is_empty() {
                         continue;
@@ -415,12 +448,7 @@ impl async_std::io::Read for ResponseDataStream {
                     buf[..amt].copy_from_slice(&chunk[..amt]);
 
                     if amt < chunk.len() {
-                        let remainder = chunk.slice(amt..);
-                        let previous_stream =
-                            std::mem::replace(&mut self.bytes, Box::pin(stream::empty()));
-                        self.bytes = Box::pin(
-                            stream::once(async move { Ok(remainder) }).chain(previous_stream),
-                        );
+                        self.pending = Some(chunk.slice(amt..));
                     }
 
                     return std::task::Poll::Ready(Ok(amt));
@@ -1164,10 +1192,7 @@ mod tests {
         let stream = stream::iter(chunks);
         let data_stream: DataStream = Box::pin(stream);
 
-        let mut response_stream = ResponseDataStream {
-            bytes: data_stream,
-            status_code: 200,
-        };
+        let mut response_stream = ResponseDataStream::new(data_stream, 200);
 
         // Read all data using AsyncRead
         let mut buffer = Vec::new();
@@ -1184,10 +1209,7 @@ mod tests {
         let stream = stream::iter(chunks);
         let data_stream: DataStream = Box::pin(stream);
 
-        let mut response_stream = ResponseDataStream {
-            bytes: data_stream,
-            status_code: 200,
-        };
+        let mut response_stream = ResponseDataStream::new(data_stream, 200);
 
         let mut output = Vec::new();
         let mut buffer = [0u8; 10];
@@ -1201,6 +1223,118 @@ mod tests {
         }
 
         assert_eq!(output, expected);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn test_async_read_large_stream_has_bounded_buffering() {
+        const CHUNK_SIZE: usize = 64 * 1024;
+        const CHUNK_COUNT: usize = 4_800;
+        tokio::spawn(async move {
+            let chunks =
+                (0..CHUNK_COUNT).map(|index| Ok(Bytes::from(vec![index as u8; CHUNK_SIZE])));
+            let mut response_stream = ResponseDataStream::new(Box::pin(stream::iter(chunks)), 200);
+            let mut buffer = [0u8; 4 * 1024];
+            let mut total = 0usize;
+
+            loop {
+                let n = response_stream.read(&mut buffer).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                let expected = (total / CHUNK_SIZE) as u8;
+                assert!(buffer[..n].iter().all(|byte| *byte == expected));
+                total += n;
+            }
+
+            assert_eq!(total, CHUNK_SIZE * CHUNK_COUNT);
+            drop(response_stream);
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn test_async_read_drop_after_many_partial_reads_is_bounded() {
+        const READS: usize = 10_000;
+        tokio::spawn(async move {
+            let chunk = Bytes::from(vec![7u8; 64 * 1024]);
+            let chunks = (0..700).map(move |_| Ok(chunk.clone()));
+            let mut response_stream = ResponseDataStream::new(Box::pin(stream::iter(chunks)), 200);
+            let mut buffer = [0u8; 4 * 1024];
+
+            for _ in 0..READS {
+                assert_eq!(
+                    response_stream.read(&mut buffer).await.unwrap(),
+                    buffer.len()
+                );
+            }
+            drop(response_stream);
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_async_read_and_byte_stream_access_preserve_sequence() {
+        let chunks = vec![
+            Ok(Bytes::new()),
+            Ok(Bytes::from_static(b"abcdef")),
+            Ok(Bytes::from_static(b"ghi")),
+        ];
+        let mut response_stream = ResponseDataStream::new(Box::pin(stream::iter(chunks)), 200);
+        let mut empty = [];
+        assert_eq!(response_stream.read(&mut empty).await.unwrap(), 0);
+
+        let mut buffer = [0u8; 2];
+        assert_eq!(response_stream.read(&mut buffer).await.unwrap(), 2);
+        assert_eq!(&buffer, b"ab");
+        let chunk = futures_util::StreamExt::next(response_stream.bytes())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(chunk.as_ref(), b"cdef");
+        let chunk = futures_util::StreamExt::next(response_stream.bytes())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(chunk.as_ref(), b"ghi");
+        assert_eq!(response_stream.read(&mut buffer).await.unwrap(), 0);
+
+        let chunks = vec![
+            Ok(Bytes::from_static(b"first")),
+            Ok(Bytes::from_static(b"second")),
+        ];
+        let mut response_stream = ResponseDataStream::new(Box::pin(stream::iter(chunks)), 200);
+        let chunk = futures_util::StreamExt::next(response_stream.bytes())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(chunk.as_ref(), b"first");
+        let mut remaining = Vec::new();
+        response_stream.read_to_end(&mut remaining).await.unwrap();
+        assert_eq!(remaining, b"second");
+    }
+
+    #[tokio::test]
+    async fn test_async_read_handles_pending_stream() {
+        let mut yielded_pending = false;
+        let mut yielded_chunk = false;
+        let body = stream::poll_fn(move |cx| {
+            if !yielded_pending {
+                yielded_pending = true;
+                cx.waker().wake_by_ref();
+                std::task::Poll::Pending
+            } else if !yielded_chunk {
+                yielded_chunk = true;
+                std::task::Poll::Ready(Some(Ok(Bytes::from_static(b"after pending"))))
+            } else {
+                std::task::Poll::Ready(None)
+            }
+        });
+        let mut response_stream = ResponseDataStream::new(Box::pin(body), 200);
+        let mut output = Vec::new();
+        response_stream.read_to_end(&mut output).await.unwrap();
+        assert_eq!(output, b"after pending");
     }
 
     #[tokio::test]
@@ -1219,16 +1353,19 @@ mod tests {
         let stream = stream::iter(chunks);
         let data_stream: DataStream = Box::pin(stream);
 
-        let mut response_stream = ResponseDataStream {
-            bytes: data_stream,
-            status_code: 200,
-        };
+        let mut response_stream = ResponseDataStream::new(data_stream, 200);
 
         // First read should succeed
-        let mut buffer = [0u8; 20];
+        let mut buffer = [0u8; 4];
         let n = response_stream.read(&mut buffer).await.unwrap();
-        assert_eq!(n, 9);
-        assert_eq!(&buffer[..n], b"Some data");
+        assert_eq!(n, 4);
+        assert_eq!(&buffer[..n], b"Some");
+
+        let chunk = futures_util::StreamExt::next(response_stream.bytes())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(chunk.as_ref(), b" data");
 
         // Second read should fail with an error
         let result = response_stream.read(&mut buffer).await;
@@ -1247,10 +1384,7 @@ mod tests {
         let stream = stream::iter(chunks);
         let data_stream: DataStream = Box::pin(stream);
 
-        let mut response_stream = ResponseDataStream {
-            bytes: data_stream,
-            status_code: 200,
-        };
+        let mut response_stream = ResponseDataStream::new(data_stream, 200);
 
         let mut output = Vec::new();
         tokio::io::copy(&mut response_stream, &mut output)
@@ -1280,10 +1414,7 @@ mod async_std_tests {
         let stream = stream::iter(chunks);
         let data_stream: DataStream = Box::pin(stream);
 
-        let mut response_stream = ResponseDataStream {
-            bytes: data_stream,
-            status_code: 200,
-        };
+        let mut response_stream = ResponseDataStream::new(data_stream, 200);
 
         // Read all data using AsyncRead
         let mut buffer = Vec::new();
@@ -1300,10 +1431,7 @@ mod async_std_tests {
         let stream = stream::iter(chunks);
         let data_stream: DataStream = Box::pin(stream);
 
-        let mut response_stream = ResponseDataStream {
-            bytes: data_stream,
-            status_code: 200,
-        };
+        let mut response_stream = ResponseDataStream::new(data_stream, 200);
 
         let mut output = Vec::new();
         let mut buffer = [0u8; 10];
@@ -1317,6 +1445,139 @@ mod async_std_tests {
         }
 
         assert_eq!(output, expected);
+    }
+
+    #[test]
+    fn test_async_read_large_stream_has_bounded_buffering() {
+        const CHUNK_SIZE: usize = 64 * 1024;
+        const CHUNK_COUNT: usize = 4_800;
+        std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                async_std::task::block_on(async {
+                    let chunks = (0..CHUNK_COUNT)
+                        .map(|index| Ok(Bytes::from(vec![index as u8; CHUNK_SIZE])));
+                    let mut response_stream =
+                        ResponseDataStream::new(Box::pin(stream::iter(chunks)), 200);
+                    let mut buffer = [0u8; 4 * 1024];
+                    let mut total = 0usize;
+
+                    loop {
+                        let n = response_stream.read(&mut buffer).await.unwrap();
+                        if n == 0 {
+                            break;
+                        }
+                        let expected = (total / CHUNK_SIZE) as u8;
+                        assert!(buffer[..n].iter().all(|byte| *byte == expected));
+                        total += n;
+                    }
+
+                    assert_eq!(total, CHUNK_SIZE * CHUNK_COUNT);
+                    drop(response_stream);
+                });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn test_async_read_drop_after_many_partial_reads_is_bounded() {
+        const READS: usize = 10_000;
+        std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                async_std::task::block_on(async {
+                    let chunk = Bytes::from(vec![7u8; 64 * 1024]);
+                    let chunks = (0..700).map(move |_| Ok(chunk.clone()));
+                    let mut response_stream =
+                        ResponseDataStream::new(Box::pin(stream::iter(chunks)), 200);
+                    let mut buffer = [0u8; 4 * 1024];
+
+                    for _ in 0..READS {
+                        assert_eq!(
+                            response_stream.read(&mut buffer).await.unwrap(),
+                            buffer.len()
+                        );
+                    }
+                    drop(response_stream);
+                });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[async_std::test]
+    async fn test_async_read_and_byte_stream_access_preserve_sequence() {
+        let chunks = vec![
+            Ok(Bytes::new()),
+            Ok(Bytes::from_static(b"abcdef")),
+            Ok(Bytes::from_static(b"ghi")),
+        ];
+        let mut response_stream = ResponseDataStream::new(Box::pin(stream::iter(chunks)), 200);
+        let mut empty = [];
+        assert_eq!(response_stream.read(&mut empty).await.unwrap(), 0);
+
+        let mut buffer = [0u8; 2];
+        assert_eq!(response_stream.read(&mut buffer).await.unwrap(), 2);
+        assert_eq!(&buffer, b"ab");
+        assert_eq!(
+            futures_util::StreamExt::next(ResponseDataStream::bytes(&mut response_stream))
+                .await
+                .unwrap()
+                .unwrap()
+                .as_ref(),
+            b"cdef"
+        );
+        assert_eq!(
+            futures_util::StreamExt::next(ResponseDataStream::bytes(&mut response_stream))
+                .await
+                .unwrap()
+                .unwrap()
+                .as_ref(),
+            b"ghi"
+        );
+        assert_eq!(response_stream.read(&mut buffer).await.unwrap(), 0);
+
+        let chunks = vec![
+            Ok(Bytes::from_static(b"first")),
+            Ok(Bytes::from_static(b"second")),
+        ];
+        let mut response_stream = ResponseDataStream::new(Box::pin(stream::iter(chunks)), 200);
+        assert_eq!(
+            futures_util::StreamExt::next(ResponseDataStream::bytes(&mut response_stream))
+                .await
+                .unwrap()
+                .unwrap()
+                .as_ref(),
+            b"first"
+        );
+        let mut remaining = Vec::new();
+        response_stream.read_to_end(&mut remaining).await.unwrap();
+        assert_eq!(remaining, b"second");
+    }
+
+    #[async_std::test]
+    async fn test_async_read_handles_pending_stream() {
+        let mut yielded_pending = false;
+        let mut yielded_chunk = false;
+        let body = stream::poll_fn(move |cx| {
+            if !yielded_pending {
+                yielded_pending = true;
+                cx.waker().wake_by_ref();
+                std::task::Poll::Pending
+            } else if !yielded_chunk {
+                yielded_chunk = true;
+                std::task::Poll::Ready(Some(Ok(Bytes::from_static(b"after pending"))))
+            } else {
+                std::task::Poll::Ready(None)
+            }
+        });
+        let mut response_stream = ResponseDataStream::new(Box::pin(body), 200);
+        let mut output = Vec::new();
+        response_stream.read_to_end(&mut output).await.unwrap();
+        assert_eq!(output, b"after pending");
     }
 
     #[async_std::test]
@@ -1335,16 +1596,22 @@ mod async_std_tests {
         let stream = stream::iter(chunks);
         let data_stream: DataStream = Box::pin(stream);
 
-        let mut response_stream = ResponseDataStream {
-            bytes: data_stream,
-            status_code: 200,
-        };
+        let mut response_stream = ResponseDataStream::new(data_stream, 200);
 
         // First read should succeed
-        let mut buffer = [0u8; 20];
+        let mut buffer = [0u8; 4];
         let n = response_stream.read(&mut buffer).await.unwrap();
-        assert_eq!(n, 9);
-        assert_eq!(&buffer[..n], b"Some data");
+        assert_eq!(n, 4);
+        assert_eq!(&buffer[..n], b"Some");
+
+        assert_eq!(
+            futures_util::StreamExt::next(ResponseDataStream::bytes(&mut response_stream))
+                .await
+                .unwrap()
+                .unwrap()
+                .as_ref(),
+            b" data"
+        );
 
         // Second read should fail with an error
         let result = response_stream.read(&mut buffer).await;
@@ -1363,10 +1630,7 @@ mod async_std_tests {
         let stream = stream::iter(chunks);
         let data_stream: DataStream = Box::pin(stream);
 
-        let mut response_stream = ResponseDataStream {
-            bytes: data_stream,
-            status_code: 200,
-        };
+        let mut response_stream = ResponseDataStream::new(data_stream, 200);
 
         let mut output = Vec::new();
         async_std::io::copy(&mut response_stream, &mut output)
