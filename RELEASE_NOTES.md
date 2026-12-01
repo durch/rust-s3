@@ -1,5 +1,13 @@
 # Release notes
 
+## rust-s3 0.38.1 (Unreleased)
+
+### Fixes
+
+- Corrected SigV4 canonical header ordering so header names that share prefixes
+  match the `SignedHeaders` order, including SSE-KMS headers. Thanks to
+  [@pando85](https://github.com/pando85) for reporting [#485](https://github.com/durch/rust-s3/issues/485).
+
 ## rust-s3 0.38.0
 
 This release updates the companion crates to `aws-creds` 0.40.0 and
