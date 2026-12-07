@@ -919,6 +919,7 @@ pub trait Request {
                 upload_id_marker,
                 max_uploads,
             } => {
+                let existing_query_len = url.query().map_or(0, str::len);
                 let mut query_pairs = url.query_pairs_mut();
                 delimiter.map(|d| query_pairs.append_pair("delimiter", d));
                 if let Some(prefix) = prefix {
@@ -932,6 +933,13 @@ pub trait Request {
                 }
                 if let Some(max_uploads) = max_uploads {
                     query_pairs.append_pair("max-uploads", max_uploads.to_string().as_str());
+                }
+                let url = query_pairs.finish();
+                let (existing_query, appended_query) =
+                    url.query().unwrap_or_default().split_at(existing_query_len);
+                if appended_query.contains('+') {
+                    let query = format!("{existing_query}{}", appended_query.replace('+', "%20"));
+                    url.set_query(Some(&query));
                 }
             }
             Command::PutObjectTagging { .. }
