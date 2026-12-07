@@ -4015,7 +4015,7 @@ mod test {
 
         let (result, requests) = run_multipart_upload_listing_case(vec![
             multipart_listing_xml(
-                Some("same-key"),
+                Some("same +key"),
                 Some("upload +/2"),
                 true,
                 Some(("same-key", "upload +/2")),
@@ -4034,8 +4034,21 @@ mod test {
         assert_eq!(listed_ids, ["upload +/2", "upload-2"]);
         assert_eq!(requests.len(), 2);
         let second_query = query(&requests[1]);
-        assert_eq!(second_query.get("key-marker").unwrap(), "same-key");
+        assert_eq!(second_query.get("key-marker").unwrap(), "same +key");
         assert_eq!(second_query.get("upload-id-marker").unwrap(), "upload +/2");
+        let (_, raw_query) = requests[1].split_once('?').unwrap();
+        assert!(
+            raw_query
+                .split('&')
+                .any(|pair| pair == "key-marker=same%20%2Bkey"),
+            "{raw_query}"
+        );
+        assert!(
+            raw_query
+                .split('&')
+                .any(|pair| pair == "upload-id-marker=upload%20%2B%2F2"),
+            "{raw_query}"
+        );
 
         let (result, requests) = run_multipart_upload_listing_case(vec![
             multipart_listing_xml(Some("same-key"), Some("id-one"), true, None),
