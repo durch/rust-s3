@@ -376,6 +376,7 @@ pub struct Bucket {
     pub request_timeout: Option<Duration>,
     path_style: bool,
     listobjects_v2: bool,
+    pub(crate) resolve_dot_segments: bool,
     #[cfg(feature = "with-tokio")]
     http_client: reqwest::Client,
     #[cfg(feature = "with-tokio")]
@@ -937,6 +938,7 @@ impl Bucket {
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             path_style: false,
             listobjects_v2: true,
+            resolve_dot_segments: false,
             #[cfg(feature = "with-tokio")]
             http_client: client(&options)?,
             #[cfg(feature = "with-tokio")]
@@ -970,6 +972,7 @@ impl Bucket {
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             path_style: false,
             listobjects_v2: true,
+            resolve_dot_segments: false,
             #[cfg(feature = "with-tokio")]
             http_client: client(&options)?,
             #[cfg(feature = "with-tokio")]
@@ -989,6 +992,7 @@ impl Bucket {
             request_timeout: self.request_timeout,
             path_style: true,
             listobjects_v2: self.listobjects_v2,
+            resolve_dot_segments: self.resolve_dot_segments,
             #[cfg(feature = "with-tokio")]
             http_client: self.http_client(),
             #[cfg(feature = "with-tokio")]
@@ -1008,6 +1012,7 @@ impl Bucket {
             request_timeout: self.request_timeout,
             path_style: self.path_style,
             listobjects_v2: self.listobjects_v2,
+            resolve_dot_segments: self.resolve_dot_segments,
             #[cfg(feature = "with-tokio")]
             http_client: self.http_client(),
             #[cfg(feature = "with-tokio")]
@@ -1030,6 +1035,7 @@ impl Bucket {
             request_timeout: self.request_timeout,
             path_style: self.path_style,
             listobjects_v2: self.listobjects_v2,
+            resolve_dot_segments: self.resolve_dot_segments,
             #[cfg(feature = "with-tokio")]
             http_client: self.http_client(),
             #[cfg(feature = "with-tokio")]
@@ -1050,6 +1056,7 @@ impl Bucket {
             request_timeout: Some(request_timeout),
             path_style: self.path_style,
             listobjects_v2: self.listobjects_v2,
+            resolve_dot_segments: self.resolve_dot_segments,
         }))
     }
 
@@ -1066,6 +1073,7 @@ impl Bucket {
             request_timeout: Some(request_timeout),
             path_style: self.path_style,
             listobjects_v2: self.listobjects_v2,
+            resolve_dot_segments: self.resolve_dot_segments,
             #[cfg(feature = "with-tokio")]
             http_client: self.http_client(),
             #[cfg(feature = "with-tokio")]
@@ -1085,10 +1093,37 @@ impl Bucket {
             request_timeout: self.request_timeout,
             path_style: self.path_style,
             listobjects_v2: false,
+            resolve_dot_segments: self.resolve_dot_segments,
             #[cfg(feature = "with-tokio")]
             http_client: self.http_client(),
             #[cfg(feature = "with-tokio")]
             client_options: self.client_options.clone(),
+        }
+    }
+
+    /// Resolves `.` and `..` segments in object keys, so that `a/../b` addresses
+    /// the object `b`.
+    ///
+    /// By default such keys fail with [`S3Error::DotSegmentInObjectKey`]. Enable
+    /// this only if your keys use dot segments as relative paths on purpose, and
+    /// never for keys built from untrusted input.
+    ///
+    /// Keys that climb above the bucket root, such as `../b`, always fail with
+    /// [`S3Error::ObjectKeyOutsideBucket`].
+    ///
+    /// ```
+    /// use s3::{Bucket, creds::Credentials};
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let bucket = Bucket::new("my-bucket", "us-east-1".parse()?, Credentials::anonymous()?)?
+    ///     .with_dot_segments_resolved();
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn with_dot_segments_resolved(&self) -> Bucket {
+        Bucket {
+            resolve_dot_segments: true,
+            ..self.clone()
         }
     }
 
@@ -1149,6 +1184,7 @@ impl Bucket {
             request_timeout: self.request_timeout,
             path_style: self.path_style,
             listobjects_v2: self.listobjects_v2,
+            resolve_dot_segments: self.resolve_dot_segments,
             http_client: client(&options)?,
             client_options: options,
         })
@@ -1188,6 +1224,7 @@ impl Bucket {
             request_timeout: self.request_timeout,
             path_style: self.path_style,
             listobjects_v2: self.listobjects_v2,
+            resolve_dot_segments: self.resolve_dot_segments,
             http_client: client(&options)?,
             client_options: options,
         })
