@@ -13,6 +13,13 @@ pub enum S3Error {
     HttpFail,
     #[error("invalid multipart uploads pagination: {0}")]
     InvalidMultipartUploadsPagination(&'static str),
+    #[error(
+        "object key contains a '.' or '..' path segment, which would address a different object; \
+         to resolve such segments on purpose, use Bucket::with_dot_segments_resolved"
+    )]
+    DotSegmentInObjectKey,
+    #[error("object key contains '..' path segments that lead outside the bucket")]
+    ObjectKeyOutsideBucket,
     #[error("header '{0}' cannot be applied to a streamed multipart upload")]
     UnsupportedMultipartHeader(http::header::HeaderName),
     #[error("aws-creds: {0}")]

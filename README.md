@@ -22,7 +22,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-rust-s3 = "0.39.0"
+rust-s3 = "0.39.1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 uuid = { version = "1", features = ["v4"] }
 ```
@@ -74,7 +74,7 @@ AWS_REGION=us-east-1 S3_BUCKET=rust-s3 S3_ENDPOINT=http://localhost:9000 cargo r
 To use synchronous requests, replace the dependency with this `Cargo.toml` line and use a synchronous `fn main`:
 
 ```toml
-rust-s3 = { version = "0.39.0", default-features = false, features = ["sync", "sync-native-tls", "fail-on-err"] }
+rust-s3 = { version = "0.39.1", default-features = false, features = ["sync", "sync-native-tls", "fail-on-err"] }
 ```
 
 Remove `#[tokio::main]`, `async` from `fn main`, and `.await` from the same three calls. The synchronous flow is:
