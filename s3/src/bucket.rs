@@ -1105,11 +1105,9 @@ impl Bucket {
     /// Resolves `.` and `..` segments in object keys, so that `a/../b` addresses
     /// the object `b`.
     ///
-    /// By default such keys fail with [`S3Error::DotSegmentInObjectKey`], because
-    /// the request would address a different object than the key names. Enable
+    /// By default such keys fail with [`S3Error::DotSegmentInObjectKey`]. Enable
     /// this only if your keys use dot segments as relative paths on purpose, and
-    /// never for keys built from untrusted input: `users/alice/../bob/file`
-    /// addresses `users/bob/file`.
+    /// never for keys built from untrusted input.
     ///
     /// Keys that climb above the bucket root, such as `../b`, always fail with
     /// [`S3Error::ObjectKeyOutsideBucket`].

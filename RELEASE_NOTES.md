@@ -2,9 +2,6 @@
 
 ## rust-s3 0.39.1
 
-This release contains a security fix. We recommend that all users upgrade.
-Details will follow in a security advisory.
-
 ### Highlights
 
 - Object keys with a `.` or `..` path segment now return
