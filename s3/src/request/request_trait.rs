@@ -26,12 +26,206 @@ use futures_util::Stream;
 #[cfg(any(feature = "with-tokio", feature = "with-async-std"))]
 use futures_util::stream::{self, StreamExt};
 
+/// `Url` resolves dot segments, even percent-encoded ones, so a key containing
+/// them is signed and sent as a different object. Above the root, that is a
+/// different bucket with path-style URLs.
+fn check_dot_segments(key: &str, resolve: bool) -> Result<(), S3Error> {
+    let mut depth = 0usize;
+    for segment in key.split('/') {
+        match segment {
+            "." | ".." if !resolve => return Err(S3Error::DotSegmentInObjectKey),
+            "." => {}
+            ".." => {
+                depth = depth
+                    .checked_sub(1)
+                    .ok_or(S3Error::ObjectKeyOutsideBucket)?;
+            }
+            _ => depth += 1,
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug)]
 
 pub struct ResponseData {
     bytes: Bytes,
     status_code: u16,
     headers: HashMap<String, String>,
+}
+
+#[cfg(all(
+    test,
+    any(feature = "sync", feature = "with-tokio", feature = "with-async-std")
+))]
+mod dot_segment_tests {
+    use crate::bucket::Bucket;
+    use crate::error::S3Error;
+    use crate::region::Region;
+    use awscreds::Credentials;
+
+    #[maybe_async::test(
+        feature = "sync",
+        async(all(not(feature = "sync"), feature = "with-tokio"), tokio::test),
+        async(
+            all(not(feature = "sync"), feature = "with-async-std"),
+            async_std::test
+        )
+    )]
+    async fn dot_segment_keys_are_rejected_before_any_request() {
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let credentials =
+            Credentials::new(Some("test-key"), Some("test-secret"), None, None, None).unwrap();
+        let bucket = Bucket::new(
+            "bucket",
+            Region::Custom {
+                region: "us-east-1".to_owned(),
+                endpoint: format!("http://{}", listener.local_addr().unwrap()),
+            },
+            credentials,
+        )
+        .unwrap()
+        .with_path_style();
+
+        for key in [
+            "users/alice/../bob/private.txt",
+            "/users/alice/../bob/private.txt",
+            "../other-bucket/key",
+            "/../other-bucket/key",
+            "users/./alice",
+            "users/alice/..",
+            "users/alice/.",
+            "..",
+            ".",
+        ] {
+            let errors = [
+                bucket.get_object(key).await.err(),
+                bucket.head_object(key).await.err(),
+                bucket.put_object(key, b"content").await.err(),
+                bucket.delete_object(key).await.err(),
+                bucket.presign_get(key, 3600, None).await.err(),
+                bucket.presign_put(key, 3600, None, None).await.err(),
+                bucket.presign_delete(key, 3600).await.err(),
+                bucket
+                    .initiate_multipart_upload(key, "text/plain")
+                    .await
+                    .err(),
+                bucket.abort_upload(key, "upload-id").await.err(),
+            ];
+            for (operation, error) in errors.iter().enumerate() {
+                assert!(
+                    matches!(error, Some(S3Error::DotSegmentInObjectKey)),
+                    "{key}, operation {operation}: {error:?}"
+                );
+            }
+        }
+
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[maybe_async::test(
+        feature = "sync",
+        async(all(not(feature = "sync"), feature = "with-tokio"), tokio::test),
+        async(
+            all(not(feature = "sync"), feature = "with-async-std"),
+            async_std::test
+        )
+    )]
+    async fn dot_segment_keys_resolve_within_the_bucket_when_enabled() {
+        use std::time::Duration;
+        use url::Url;
+
+        let credentials =
+            Credentials::new(Some("test-key"), Some("test-secret"), None, None, None).unwrap();
+        // Later builder calls must keep the setting.
+        let bucket = Bucket::new(
+            "bucket",
+            "us-east-1".parse::<Region>().unwrap(),
+            credentials,
+        )
+        .unwrap()
+        .with_dot_segments_resolved()
+        .with_path_style()
+        .with_listobjects_v1()
+        .with_extra_headers(Default::default())
+        .unwrap()
+        .with_extra_query(Default::default())
+        .unwrap()
+        .with_request_timeout(Duration::from_secs(1))
+        .unwrap();
+
+        for (key, path) in [
+            ("a/../b", "/bucket/b"),
+            ("/a/../b", "/bucket/b"),
+            ("./file.txt", "/bucket/file.txt"),
+            ("a/./b", "/bucket/a/b"),
+            ("a/b/../../c", "/bucket/c"),
+            ("a//../b", "/bucket/a/b"),
+            ("a/..", "/bucket/"),
+        ] {
+            let presigned = bucket.presign_get(key, 3600, None).await.unwrap();
+            assert_eq!(Url::parse(&presigned).unwrap().path(), path, "{key}");
+        }
+
+        for key in [
+            "..",
+            "../other-bucket/key",
+            "/../other-bucket/key",
+            "./../other-bucket/key",
+            "a/../../other-bucket/key",
+            "a/../../bucket/key",
+        ] {
+            let result = bucket.presign_get(key, 3600, None).await;
+            assert!(
+                matches!(result, Err(S3Error::ObjectKeyOutsideBucket)),
+                "{key}: {result:?}"
+            );
+        }
+    }
+
+    #[maybe_async::test(
+        feature = "sync",
+        async(all(not(feature = "sync"), feature = "with-tokio"), tokio::test),
+        async(
+            all(not(feature = "sync"), feature = "with-async-std"),
+            async_std::test
+        )
+    )]
+    async fn keys_resembling_dot_segments_keep_their_path() {
+        use url::Url;
+
+        let credentials =
+            Credentials::new(Some("test-key"), Some("test-secret"), None, None, None).unwrap();
+        let bucket = Bucket::new(
+            "bucket",
+            "us-east-1".parse::<Region>().unwrap(),
+            credentials,
+        )
+        .unwrap()
+        .with_path_style();
+
+        for (key, path) in [
+            ("a/...", "/bucket/a/..."),
+            ("a/..b/c", "/bucket/a/..b/c"),
+            ("a/b../c", "/bucket/a/b../c"),
+            ("a/.hidden", "/bucket/a/.hidden"),
+            ("a//b/", "/bucket/a//b/"),
+            ("a/%2e%2e/b", "/bucket/a/%252e%252e/b"),
+            ("a/%2E%2E/b", "/bucket/a/%252E%252E/b"),
+            ("a/.%2e/b", "/bucket/a/.%252e/b"),
+            ("a\\..\\b", "/bucket/a%5C..%5Cb"),
+            ("a/.\t./b", "/bucket/a/.%09./b"),
+        ] {
+            let presigned = bucket.presign_get(key, 3600, None).await.unwrap();
+            assert_eq!(Url::parse(&presigned).unwrap().path(), path, "{key:?}");
+        }
+    }
 }
 
 #[cfg(any(feature = "with-tokio", feature = "with-async-std"))]
@@ -520,6 +714,8 @@ pub trait Request {
         } else {
             self.path()[..].to_string()
         };
+
+        check_dot_segments(&path, self.bucket().resolve_dot_segments)?;
 
         url_str.push('/');
         url_str.push_str(&signing::uri_encode(&path, false));
