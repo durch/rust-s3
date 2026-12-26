@@ -2540,8 +2540,8 @@ impl Bucket {
             .map(|(name, value)| {
                 format!(
                     "<Tag><Key>{}</Key><Value>{}</Value></Tag>",
-                    name.as_ref(),
-                    value.as_ref()
+                    quick_xml::escape::partial_escape(name.as_ref()),
+                    quick_xml::escape::partial_escape(value.as_ref())
                 )
             })
             .fold(String::new(), |mut a, b| {

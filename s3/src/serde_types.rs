@@ -191,7 +191,9 @@ impl fmt::Display for Part {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "<Part>").expect("Can't fail");
         write!(f, "<PartNumber>{}</PartNumber>", self.part_number).expect("Can't fail");
-        write!(f, "<ETag>{}</ETag>", self.etag).expect("Can't fail");
+        // Leaves quotes alone, so a normal quoted ETag is sent as received.
+        let escaped_etag = quick_xml::escape::partial_escape(&self.etag);
+        write!(f, "<ETag>{}</ETag>", escaped_etag).expect("Can't fail");
         write!(f, "</Part>")
     }
 }

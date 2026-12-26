@@ -65,7 +65,8 @@ impl<'a> Multipart<'a> {
     pub fn query_string(&self) -> String {
         format!(
             "?partNumber={}&uploadId={}",
-            self.part_number, self.upload_id
+            self.part_number,
+            crate::signing::uri_encode(self.upload_id, true)
         )
     }
 

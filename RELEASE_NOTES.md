@@ -1,5 +1,20 @@
 # Release notes
 
+## rust-s3 0.37.4
+
+### Highlights
+
+- ETags passed to `Bucket::complete_multipart_upload`, object tag keys and values,
+  and bucket location constraints are now XML-escaped. Thanks to Zachariah Mithani
+  (AploSec) for the ETag report.
+- Upload IDs and the version ID passed to `Bucket::get_object_attributes` are now
+  percent-encoded in the query string.
+
+### Migration notes
+
+- Pass these values as the service returned them. If you already escape or encode
+  them before calling `rust-s3`, stop doing so, or they will be encoded twice.
+
 ## rust-s3 0.37.3
 
 ### Highlights
