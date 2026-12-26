@@ -19,7 +19,6 @@ use http::HeaderMap;
 use http::header::{
     ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, DATE, HOST, HeaderName, RANGE,
 };
-use std::fmt::Write as _;
 
 #[cfg(any(feature = "with-tokio", feature = "with-async-std"))]
 use futures_util::Stream;
@@ -962,11 +961,10 @@ pub trait Request {
             Command::InitiateMultipartUpload { .. } | Command::ListMultipartUploads { .. } => {
                 url_str.push_str("?uploads")
             }
-            Command::AbortMultipartUpload { upload_id } => {
-                write!(url_str, "?uploadId={}", upload_id).expect("Could not write to url_str");
-            }
-            Command::CompleteMultipartUpload { upload_id, .. } => {
-                write!(url_str, "?uploadId={}", upload_id).expect("Could not write to url_str");
+            Command::AbortMultipartUpload { upload_id }
+            | Command::CompleteMultipartUpload { upload_id, .. } => {
+                url_str.push_str("?uploadId=");
+                url_str.push_str(&signing::uri_encode(upload_id, true));
             }
             Command::GetObjectTorrent => url_str.push_str("?torrent"),
             Command::PutObject { multipart, .. } => {
@@ -991,7 +989,8 @@ pub trait Request {
             }
             Command::GetObjectAttributes { version_id, .. } => {
                 if let Some(version_id) = version_id {
-                    url_str.push_str(&format!("?attributes&versionId={}", version_id));
+                    url_str.push_str("?attributes&versionId=");
+                    url_str.push_str(&signing::uri_encode(&version_id, true));
                 } else {
                     url_str.push_str("?attributes&versionId=null");
                 }

@@ -8,6 +8,12 @@ pub mod tokio_backend;
 
 pub use request_trait::*;
 
+#[cfg(all(
+    test,
+    any(feature = "sync", feature = "with-tokio", feature = "with-async-std")
+))]
+mod escaping_tests;
+
 #[cfg(test)]
 mod retry_tests;
 
