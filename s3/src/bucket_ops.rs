@@ -175,7 +175,7 @@ impl BucketConfiguration {
             }
             Some(format!(
                 "<CreateBucketConfiguration><LocationConstraint>{}</LocationConstraint></CreateBucketConfiguration>",
-                location_constraint
+                quick_xml::escape::partial_escape(location_constraint.to_string())
             ))
         } else {
             None
